@@ -878,18 +878,19 @@ const PI_COMMANDS: &[&str] =
 /// `--model`).
 const PI_THINKING: &[&str] = &["off", "minimal", "low", "medium", "high", "xhigh", "max"];
 
-/// `pi`: the session (`-c`/`--continue`, `-r`/`--resume`, `--session <id>`,
-/// `--fork <id>`), a prompt, `--model`/`--provider` and `--thinking`.
-/// Everything else runs the CLI: `--session-id`, `--no-session`,
-/// `--session-dir` and `--agent-dir` change what the adapter's own
-/// `pi --mode rpc` would do; print/JSON/RPC modes, exports, listings, tool,
-/// extension and theme flags and subcommands only Pi's own interface handles.
+/// `pi`: the session (`-c`/`--continue`, `-r`/`--resume`, `--session <id>`),
+/// a prompt, `--model`/`--provider` and `--thinking`. Everything else runs
+/// the CLI: `--fork` (the adapter has no `session/fork`), `--session-id`,
+/// `--no-session`, `--session-dir` and `--agent-dir`, print/JSON/RPC modes,
+/// exports, listings, tool, extension and theme flags and subcommands only
+/// Pi's own interface handles.
 #[derive(Default)]
 struct Pi {
 	/// `--provider`, which needs `--model` beside it.
 	provider: Option<String>,
-	/// `--model`, once seen: a bare name is Pi's fuzzy lookup, which the
-	/// chat's config option can't do, so it runs the CLI.
+	/// `--model`, once seen: a provider/id or a pattern (Pi's `--model`
+	/// also accepts fuzzy names), resolved by the chat against the model
+	/// option's values and names.
 	model:    bool,
 	/// The `:<thinking>` suffix of `--model`.
 	suffix:   Option<String>,
@@ -902,7 +903,6 @@ impl Grammar for Pi {
 		flag(&["--continue", "-c"], Nothing, Continue),
 		flag(&["--resume", "-r"], Nothing, Resume),
 		flag(&["--session"], One, Own),
-		flag(&["--fork"], One, Own),
 		flag(&["--model"], One, Own),
 		flag(&["--provider"], One, Own),
 		flag(&["--thinking"], One, Own),
@@ -916,10 +916,6 @@ impl Grammar for Pi {
 			// reopen; a path or partial id searches and runs the CLI.
 			"--session" => set_start(chat, match value {
 				Some(id) if is_uuid(&id) => Start::Resume(id),
-				_ => return None,
-			})?,
-			"--fork" => set_start(chat, match value {
-				Some(id) if is_uuid(&id) => Start::Fork(id),
 				_ => return None,
 			})?,
 			"--provider" => self.provider = Some(value.filter(|value| !value.is_empty())?),
@@ -966,12 +962,11 @@ impl Grammar for Pi {
 		}
 		let model = chat.model.take()?;
 		chat.model = Some(match self.provider {
-			// `--provider` restricts which provider a bare `--model` means.
+			// `--provider` restricts which provider `--model` means.
 			Some(provider) if !model.contains('/') => format!("{provider}/{model}"),
+			// A model that already names a provider beside `--provider` is
+			// ambiguous; let Pi's own parser decide.
 			Some(_) => return None,
-			// A model without a provider is a fuzzy pattern for Pi's CLI; the
-			// chat's model option matches exact `provider/id` values only.
-			None if !model.contains('/') => return None,
 			None => model,
 		});
 		if let Some(suffix) = self.suffix
@@ -1063,9 +1058,7 @@ mod tests {
 			("pi", &["-r"], Some(at(Start::Pick(None)))),
 			("pi", &["--resume"], Some(at(Start::Pick(None)))),
 			("pi", &["--session", ID], Some(at(Start::Resume(ID.into())))),
-			("pi", &["--fork", ID], Some(at(Start::Fork(ID.into())))),
 			("pi", &["--session", "abc"], None),
-			("pi", &["--fork", "abc"], None),
 			("pi", &["-c", "--session", ID], None),
 		];
 		for (cli, args, want) in cases {
@@ -1228,6 +1221,16 @@ mod tests {
 				&["--provider", "openai", "--model", "gpt-5.2", "hi"],
 				Some(Chat { model: text("openai/gpt-5.2"), prompt: text("hi"), ..Chat::default() }),
 			),
+			("pi", &["--model", "sonnet"], Some(Chat { model: text("sonnet"), ..Chat::default() })),
+			(
+				"pi",
+				&["--provider", "anthropic", "--model", "sonnet", "fix it"],
+				Some(Chat {
+					model: text("anthropic/sonnet"),
+					prompt: text("fix it"),
+					..Chat::default()
+				}),
+			),
 			("pi", &["--thinking", "high"], Some(Chat { effort: text("high"), ..at(Start::New) })),
 		];
 		for (cli, args, want) in cases {
@@ -1386,8 +1389,8 @@ mod tests {
 			("pi", &["--no-session"]),
 			("pi", &["--session-id", ID]),
 			("pi", &["--session", "abc"]),
+			("pi", &["--fork", ID]),
 			("pi", &["--fork", "abc"]),
-			("pi", &["--model", "sonnet"]),
 			("pi", &["--provider", "openai"]),
 			("pi", &["--provider", "openai", "--model", "openai/gpt-5.2"]),
 			("pi", &["--thinking", "extreme"]),

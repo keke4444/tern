@@ -13,27 +13,32 @@ use crate::{
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Agent {
 	/// Stable id: the hello app name and, for built-ins, the CLI's name.
-	pub id:        String,
+	pub id:         String,
 	/// What the UI calls it ("Claude Code").
-	pub name:      String,
+	pub name:       String,
 	/// The CLI a user types for it (`claude`), for built-ins.
-	pub cli:       Option<String>,
+	pub cli:        Option<String>,
 	/// Where its ACP entry point was found on `PATH`.
-	pub cli_path:  Option<PathBuf>,
+	pub cli_path:   Option<PathBuf>,
 	/// How it starts speaking ACP.
-	pub launch:    Launch,
+	pub launch:     Launch,
 	/// Where Tern learned of it.
-	pub source:    Source,
+	pub source:     Source,
 	/// The adapter version Tern runs, when it has one.
-	pub version:   Option<String>,
+	pub version:    Option<String>,
 	/// Its mark.
-	pub icon:      AgentIcon,
+	pub icon:       AgentIcon,
 	/// What Tern installed for it, if anything.
-	pub installed: Option<Installed>,
+	pub installed:  Option<Installed>,
 	/// Whether it can start now (its CLI, runner or install is there).
-	pub available: bool,
+	pub available:  bool,
 	/// Whether typing its CLI in a Tern shell opens Tern's chat.
-	pub typed:     bool,
+	pub typed:      bool,
+	/// Whether the agent can use Tern's file and terminal tools ("host
+	/// tools"). False for an agent that always reads, edits and runs
+	/// commands itself (`pi-acp` never calls ACP `fs/*` or `terminal/*`):
+	/// Settings › Agents then omits the switch that would do nothing.
+	pub host_tools: bool,
 }
 
 /// How an agent is started so that it speaks ACP on stdio.
@@ -88,20 +93,24 @@ pub enum AgentIcon {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Builtin {
 	/// Its id: the hello app name and the CLI a user types.
-	pub id:       &'static str,
+	pub id:         &'static str,
 	/// What the UI calls it.
-	pub name:     &'static str,
+	pub name:       &'static str,
 	/// How it starts speaking ACP.
-	pub launch:   BuiltinLaunch,
+	pub launch:     BuiltinLaunch,
 	/// Its id in the ACP registry (the source of its adapter's version and,
 	/// without a named icon, its icon).
-	pub registry: &'static str,
+	pub registry:   &'static str,
 	/// Its `stencil-icons` icon, if it has one.
-	pub icon:     Option<&'static str>,
+	pub icon:       Option<&'static str>,
 	/// The ACP entry point's binary name when it differs from the CLI a user
 	/// types: Mistral Vibe's `vibe` is its TUI, and the `vibe-acp` installed
 	/// beside it speaks ACP.
-	pub acp_bin:  Option<&'static str>,
+	pub acp_bin:    Option<&'static str>,
+	/// Whether the agent can use Tern's file and terminal tools; false for
+	/// an agent that works locally only, so Settings does not offer its
+	/// "own file and terminal tools" switch.
+	pub host_tools: bool,
 }
 
 /// How a built-in starts speaking ACP.
@@ -136,64 +145,70 @@ impl Launch {
 /// chat unless the user switches that off.
 pub const BUILTINS: &[Builtin] = &[
 	Builtin {
-		id:       "claude",
-		name:     "Claude Code",
-		launch:   BuiltinLaunch::Npm {
+		id:         "claude",
+		name:       "Claude Code",
+		launch:     BuiltinLaunch::Npm {
 			package: CLAUDE_ADAPTER,
 			pin:     "0.118.1",
 			cli_env: "CLAUDE_CODE_EXECUTABLE",
 		},
-		registry: "claude-acp",
-		icon:     Some("app-claude"),
-		acp_bin:  None,
+		registry:   "claude-acp",
+		icon:       Some("app-claude"),
+		acp_bin:    None,
+		host_tools: true,
 	},
 	Builtin {
-		id:       "codex",
-		name:     "Codex",
-		launch:   BuiltinLaunch::Npm {
+		id:         "codex",
+		name:       "Codex",
+		launch:     BuiltinLaunch::Npm {
 			package: CODEX_ADAPTER,
 			pin:     "2.13.0",
 			cli_env: "CODEX_PATH",
 		},
-		registry: "codex-acp",
-		icon:     Some("app-codex"),
-		acp_bin:  None,
+		registry:   "codex-acp",
+		icon:       Some("app-codex"),
+		acp_bin:    None,
+		host_tools: true,
 	},
 	Builtin {
-		id:       "copilot",
-		name:     "GitHub Copilot",
-		launch:   BuiltinLaunch::Native(&["--acp"]),
-		registry: "github-copilot-cli",
-		icon:     None,
-		acp_bin:  None,
+		id:         "copilot",
+		name:       "GitHub Copilot",
+		launch:     BuiltinLaunch::Native(&["--acp"]),
+		registry:   "github-copilot-cli",
+		icon:       None,
+		acp_bin:    None,
+		host_tools: true,
 	},
 	Builtin {
-		id:       "agy",
-		name:     "Antigravity",
-		launch:   BuiltinLaunch::Native(&["acp"]),
-		registry: "antigravity-acp",
-		icon:     None,
-		acp_bin:  None,
+		id:         "agy",
+		name:       "Antigravity",
+		launch:     BuiltinLaunch::Native(&["acp"]),
+		registry:   "antigravity-acp",
+		icon:       None,
+		acp_bin:    None,
+		host_tools: true,
 	},
 	Builtin {
-		id:       "vibe",
-		name:     "Mistral Vibe",
-		launch:   BuiltinLaunch::Native(&[]),
-		registry: "mistral-vibe",
-		icon:     None,
-		acp_bin:  Some("vibe-acp"),
+		id:         "vibe",
+		name:       "Mistral Vibe",
+		launch:     BuiltinLaunch::Native(&[]),
+		registry:   "mistral-vibe",
+		icon:       None,
+		acp_bin:    Some("vibe-acp"),
+		host_tools: true,
 	},
 	Builtin {
-		id:       "pi",
-		name:     "Pi",
-		launch:   BuiltinLaunch::Npm {
+		id:         "pi",
+		name:       "Pi",
+		launch:     BuiltinLaunch::Npm {
 			package: PI_ADAPTER,
 			pin:     "0.0.36",
 			cli_env: "PI_ACP_PI_COMMAND",
 		},
-		registry: "pi-acp",
-		icon:     None,
-		acp_bin:  None,
+		registry:   "pi-acp",
+		icon:       None,
+		acp_bin:    None,
+		host_tools: false,
 	},
 ];
 
@@ -248,6 +263,7 @@ impl Builtin {
 			installed,
 			available,
 			typed: true,
+			host_tools: self.host_tools,
 		}
 	}
 }
@@ -286,21 +302,22 @@ pub fn detect(inputs: &Inputs<'_>) -> Vec<Agent> {
 /// The user's agent `custom`; available when its program resolves on `path`.
 fn custom_agent(custom: &Custom, path: &OsStr) -> Agent {
 	Agent {
-		id:        custom.id.clone(),
-		name:      custom.name.clone(),
-		cli:       None,
-		cli_path:  None,
-		launch:    Launch::Command {
+		id:         custom.id.clone(),
+		name:       custom.name.clone(),
+		cli:        None,
+		cli_path:   None,
+		launch:     Launch::Command {
 			program: custom.command.clone(),
 			args:    custom.args.clone(),
 			env:     custom.env.clone(),
 		},
-		source:    Source::Custom,
-		version:   None,
-		icon:      AgentIcon::None,
-		installed: None,
-		available: launch::resolve(&custom.command, path).is_some(),
-		typed:     false,
+		source:     Source::Custom,
+		version:    None,
+		icon:       AgentIcon::None,
+		installed:  None,
+		available:  launch::resolve(&custom.command, path).is_some(),
+		typed:      false,
+		host_tools: true,
 	}
 }
 
@@ -470,6 +487,7 @@ mod tests {
 				if package == PI_ADAPTER && version == "0.0.99" && *cli_env == "PI_ACP_PI_COMMAND"
 		));
 		assert!(!agent.launch.supports_message_cut());
+		assert!(!agent.host_tools);
 		// The pin answers without a registry, and a runner makes it available.
 		exec("node", runner_ext);
 		let agent = pi(None);
