@@ -27,6 +27,7 @@ pub(super) fn chat(cli: &str, args: &[String]) -> Option<Chat> {
 		"copilot" => read::<Copilot>(args),
 		"agy" => read::<Agy>(args),
 		"vibe" => read::<Vibe>(args),
+		"pi" => read::<Pi>(args),
 		_ => None,
 	}
 }
@@ -869,6 +870,119 @@ impl Grammar for Vibe {
 	}
 }
 
+/// Pi's subcommands: a positional naming one isn't a prompt.
+const PI_COMMANDS: &[&str] =
+	&["auth", "config", "help", "install", "list", "mcp", "remove", "uninstall", "update"];
+
+/// The thinking levels Pi accepts (`--thinking`, and the `:<level>` suffix of
+/// `--model`).
+const PI_THINKING: &[&str] = &["off", "minimal", "low", "medium", "high", "xhigh", "max"];
+
+/// `pi`: the session (`-c`/`--continue`, `-r`/`--resume`, `--session <id>`,
+/// `--fork <id>`), a prompt, `--model`/`--provider` and `--thinking`.
+/// Everything else runs the CLI: `--session-id`, `--no-session`,
+/// `--session-dir` and `--agent-dir` change what the adapter's own
+/// `pi --mode rpc` would do; print/JSON/RPC modes, exports, listings, tool,
+/// extension and theme flags and subcommands only Pi's own interface handles.
+#[derive(Default)]
+struct Pi {
+	/// `--provider`, which needs `--model` beside it.
+	provider: Option<String>,
+	/// `--model`, once seen: a bare name is Pi's fuzzy lookup, which the
+	/// chat's config option can't do, so it runs the CLI.
+	model:    bool,
+	/// The `:<thinking>` suffix of `--model`.
+	suffix:   Option<String>,
+	/// Whether `--thinking` was given: it outranks the model's suffix.
+	thinking: bool,
+}
+
+impl Grammar for Pi {
+	const FLAGS: &'static [Flag] = &[
+		flag(&["--continue", "-c"], Nothing, Continue),
+		flag(&["--resume", "-r"], Nothing, Resume),
+		flag(&["--session"], One, Own),
+		flag(&["--fork"], One, Own),
+		flag(&["--model"], One, Own),
+		flag(&["--provider"], One, Own),
+		flag(&["--thinking"], One, Own),
+	];
+	const STYLE: Style = Style::Gnu;
+
+	fn own(&mut self, chat: &mut Chat, flag: &'static Flag, values: Vec<String>) -> Option<()> {
+		let value = values.into_iter().next();
+		match flag.name() {
+			// Only a full session id names the session the adapter can
+			// reopen; a path or partial id searches and runs the CLI.
+			"--session" => set_start(chat, match value {
+				Some(id) if is_uuid(&id) => Start::Resume(id),
+				_ => return None,
+			})?,
+			"--fork" => set_start(chat, match value {
+				Some(id) if is_uuid(&id) => Start::Fork(id),
+				_ => return None,
+			})?,
+			"--provider" => self.provider = Some(value.filter(|value| !value.is_empty())?),
+			"--model" => {
+				let value = value.filter(|value| !value.is_empty())?;
+				self.model = true;
+				// `provider/model:high`: the suffix is a thinking level when
+				// it is one Pi knows; anything else stays part of the model.
+				let (model, suffix) = match value.rsplit_once(':') {
+					Some((model, level)) if !model.is_empty() && PI_THINKING.contains(&level) => {
+						(model.to_owned(), Some(level.to_owned()))
+					},
+					_ => (value, None),
+				};
+				chat.model = Some(model);
+				self.suffix = suffix;
+			},
+			"--thinking" => {
+				let level = value.filter(|level| PI_THINKING.contains(&level.as_str()))?;
+				self.thinking = true;
+				chat.effort = Some(level);
+			},
+			_ => return None,
+		}
+		Some(())
+	}
+
+	fn word(&mut self, chat: &mut Chat, word: &str) -> Option<()> {
+		if word.is_empty()
+			|| word.starts_with('@')
+			|| chat.prompt.is_some()
+			|| PI_COMMANDS.contains(&word)
+		{
+			return None;
+		}
+		chat.prompt = Some(word.to_owned());
+		Some(())
+	}
+
+	fn finish(self, mut chat: Chat) -> Option<Chat> {
+		if !self.model {
+			// `--provider` needs `--model`; no model is nothing to select.
+			return self.provider.is_none().then_some(chat);
+		}
+		let model = chat.model.take()?;
+		chat.model = Some(match self.provider {
+			// `--provider` restricts which provider a bare `--model` means.
+			Some(provider) if !model.contains('/') => format!("{provider}/{model}"),
+			Some(_) => return None,
+			// A model without a provider is a fuzzy pattern for Pi's CLI; the
+			// chat's model option matches exact `provider/id` values only.
+			None if !model.contains('/') => return None,
+			None => model,
+		});
+		if let Some(suffix) = self.suffix
+			&& !self.thinking
+		{
+			chat.effort = Some(suffix);
+		}
+		Some(chat)
+	}
+}
+
 #[cfg(test)]
 mod tests {
 	use tern_acpchat::Forward;
@@ -944,6 +1058,15 @@ mod tests {
 			("agy", &["-c=false", "-r", ID], Some(at(Start::Resume(ID.into())))),
 			("vibe", &["--resume"], Some(at(Start::Pick(None)))),
 			("vibe", &["--resume", ID], Some(at(Start::Resume(ID.into())))),
+			("pi", &["-c"], Some(at(Start::Continue))),
+			("pi", &["--continue"], Some(at(Start::Continue))),
+			("pi", &["-r"], Some(at(Start::Pick(None)))),
+			("pi", &["--resume"], Some(at(Start::Pick(None)))),
+			("pi", &["--session", ID], Some(at(Start::Resume(ID.into())))),
+			("pi", &["--fork", ID], Some(at(Start::Fork(ID.into())))),
+			("pi", &["--session", "abc"], None),
+			("pi", &["--fork", "abc"], None),
+			("pi", &["-c", "--session", ID], None),
 		];
 		for (cli, args, want) in cases {
 			assert_eq!(typed(cli, args), want, "{cli} {args:?}");
@@ -1068,6 +1191,44 @@ mod tests {
 				&["--approval-policy", "auto", "fix it"],
 				Some(Chat { mode: text("auto"), prompt: text("fix it"), ..Chat::default() }),
 			),
+			("pi", &["fix it"], Some(Chat { prompt: text("fix it"), ..Chat::default() })),
+			("pi", &["one", "two"], None),
+			(
+				"pi",
+				&["--model", "openai/gpt-5.2", "--thinking", "high", "go on"],
+				Some(Chat {
+					model: text("openai/gpt-5.2"),
+					effort: text("high"),
+					prompt: text("go on"),
+					..Chat::default()
+				}),
+			),
+			(
+				"pi",
+				&["--model", "openai/gpt-5.2:high", "go on"],
+				Some(Chat {
+					model: text("openai/gpt-5.2"),
+					effort: text("high"),
+					prompt: text("go on"),
+					..Chat::default()
+				}),
+			),
+			(
+				"pi",
+				&["--model", "openai/gpt-5.2:high", "--thinking", "low", "go on"],
+				Some(Chat {
+					model: text("openai/gpt-5.2"),
+					effort: text("low"),
+					prompt: text("go on"),
+					..Chat::default()
+				}),
+			),
+			(
+				"pi",
+				&["--provider", "openai", "--model", "gpt-5.2", "hi"],
+				Some(Chat { model: text("openai/gpt-5.2"), prompt: text("hi"), ..Chat::default() }),
+			),
+			("pi", &["--thinking", "high"], Some(Chat { effort: text("high"), ..at(Start::New) })),
 		];
 		for (cli, args, want) in cases {
 			assert_eq!(typed(cli, args), want, "{cli} {args:?}");
@@ -1216,6 +1377,27 @@ mod tests {
 			("vibe", &["--auto-approve"]),
 			("vibe", &["--yolo"]),
 			("vibe", &["--agent", "reviewer"]),
+			("pi", &["-p", "hi"]),
+			("pi", &["--print", "hi"]),
+			("pi", &["--mode", "json", "hi"]),
+			("pi", &["--mode", "rpc"]),
+			("pi", &["--export", "a.jsonl"]),
+			("pi", &["--list-models"]),
+			("pi", &["--no-session"]),
+			("pi", &["--session-id", ID]),
+			("pi", &["--session", "abc"]),
+			("pi", &["--fork", "abc"]),
+			("pi", &["--model", "sonnet"]),
+			("pi", &["--provider", "openai"]),
+			("pi", &["--provider", "openai", "--model", "openai/gpt-5.2"]),
+			("pi", &["--thinking", "extreme"]),
+			("pi", &["install", "x"]),
+			("pi", &["update"]),
+			("pi", &["mcp", "list"]),
+			("pi", &["@a.png", "hi"]),
+			("pi", &["one", "two"]),
+			("pi", &["--api-key", "sk-x", "--model", "openai/gpt-5.2"]),
+			("pi", &["-e", "./ext.ts"]),
 			("gemini", &["--model", "pro"]),
 		];
 		for (cli, args) in cases {

@@ -122,6 +122,7 @@ pub enum BuiltinLaunch {
 
 const CLAUDE_ADAPTER: &str = "@agentclientprotocol/claude-agent-acp";
 const CODEX_ADAPTER: &str = "@agentclientprotocol/codex-acp";
+const PI_ADAPTER: &str = "pi-acp";
 
 impl Launch {
 	/// Whether this adapter understands the AIR message-cut extension to
@@ -181,6 +182,18 @@ pub const BUILTINS: &[Builtin] = &[
 		registry: "mistral-vibe",
 		icon:     None,
 		acp_bin:  Some("vibe-acp"),
+	},
+	Builtin {
+		id:       "pi",
+		name:     "Pi",
+		launch:   BuiltinLaunch::Npm {
+			package: PI_ADAPTER,
+			pin:     "0.0.36",
+			cli_env: "PI_ACP_PI_COMMAND",
+		},
+		registry: "pi-acp",
+		icon:     None,
+		acp_bin:  None,
 	},
 ];
 
@@ -413,5 +426,55 @@ mod tests {
 		let spec = crate::launch::spec(&agent, &dirs, bin.as_os_str()).unwrap();
 		assert_eq!(spec.program, acp);
 		assert!(spec.args.is_empty());
+	}
+
+	#[test]
+	fn pi_uses_its_registry_adapter_and_needs_a_runner() {
+		let root = tempfile::tempdir().unwrap();
+		let bin = root.path().join("bin");
+		std::fs::create_dir(&bin).unwrap();
+		let dirs = Dirs { agents: root.path().join("agents"), cache: root.path().join("cache") };
+		let registry: Registry = serde_json::from_str(
+			r#"{"version": "1.0.0", "agents": [{
+				"id": "pi-acp", "name": "pi ACP", "version": "0.0.99",
+				"distribution": {"npx": {"package": "pi-acp@0.0.99"}}
+			}]}"#,
+		)
+		.unwrap();
+		let exec = |name: &str, ext: &str| {
+			let file = bin.join(format!("{name}{ext}"));
+			std::fs::write(&file, "#!/bin/sh\n").unwrap();
+			#[cfg(unix)]
+			{
+				use std::os::unix::fs::PermissionsExt as _;
+				std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
+			}
+		};
+		let pi = |registry: Option<&Registry>| {
+			detect(&Inputs { path: bin.as_os_str(), dirs: &dirs, registry, custom: &[] })
+				.into_iter()
+				.find(|agent| agent.id == "pi")
+				.unwrap()
+		};
+		let cli_ext = if cfg!(windows) { ".cmd" } else { "" };
+		let runner_ext = if cfg!(windows) { ".exe" } else { "" };
+		// `pi` alone, with no runner (node or bun), can't start the adapter.
+		exec("pi", cli_ext);
+		let agent = pi(Some(&registry));
+		assert!(!agent.available);
+		assert!(agent.cli_path.is_some());
+		assert_eq!(agent.version.as_deref(), Some("0.0.99"));
+		assert!(matches!(
+			&agent.launch,
+			Launch::Npm { package, version, cli_env }
+				if package == PI_ADAPTER && version == "0.0.99" && *cli_env == "PI_ACP_PI_COMMAND"
+		));
+		assert!(!agent.launch.supports_message_cut());
+		// The pin answers without a registry, and a runner makes it available.
+		exec("node", runner_ext);
+		let agent = pi(None);
+		assert!(agent.available);
+		assert_eq!(agent.version.as_deref(), Some("0.0.36"));
+		assert!(matches!(&agent.launch, Launch::Npm { version, .. } if version == "0.0.36"));
 	}
 }
